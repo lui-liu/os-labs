@@ -1,5 +1,7 @@
 #include "common.h"
 
+#include <sys/file.h>
+
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -364,10 +366,19 @@ int main() {
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
 
+    int lock_fd = open(LOBBY_PATH, O_RDWR | O_CREAT, 0666);
+    if (lock_fd == -1) { perror("Не удалось открыть лобби"); return 1; }
+    if (flock(lock_fd, LOCK_EX | LOCK_NB) == -1) {
+        std::cerr << "Сервер уже запущен (лобби " << LOBBY_PATH << " занято другим сервером)." << std::endl;
+        close(lock_fd);
+        return 1;
+    }
+    if (ftruncate(lock_fd, sizeof(Lobby)) == -1) { perror("ftruncate"); return 1; }
+    auto* lobby = (Lobby*)mmap(nullptr, sizeof(Lobby), PROT_READ | PROT_WRITE, MAP_SHARED, lock_fd, 0);
+    if (lobby == MAP_FAILED) { perror("Не удалось отобразить лобби"); return 1; }
+
     load_stats();
 
-    auto* lobby = (Lobby*)map_file(LOBBY_PATH, sizeof(Lobby), true);
-    if (!lobby) { perror("Не удалось создать лобби"); return 1; }
     std::memset(lobby, 0, sizeof(Lobby));
     if (sem_init(&lobby->mutex, 1, 1) == -1 || sem_init(&lobby->request, 1, 0) == -1 ||
         sem_init(&lobby->response, 1, 0) == -1) {
@@ -421,5 +432,6 @@ int main() {
     save_stats();
     munmap(lobby, sizeof(Lobby));
     unlink(LOBBY_PATH);
+    close(lock_fd);
     return 0;
 }
